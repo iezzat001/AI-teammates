@@ -151,7 +151,7 @@ From a terminal it goes straight on into the setup.
 
 - **Codex CLI** checks sign-in. Set `AI_TEAMMATES_CODEX_BIN` when the desired executable is outside PATH.
 - **Memory** defaults to MemPalace. Existing claude-mem data is available as an optional source.
-- **Team** selects the CTO model and effort, seats, and worker tiers. `--verify-models` checks the selected CLI’s catalog.
+- **Team** selects the CTO model and effort, seats, and worker tiers. `--verify-models` checks the selected providers’ catalogs.
 
 - **Scope:** the production and integration branches, what counts as product code, whether the CTO
   may edit product code itself (`block` by default, `ask` or `allow`), and the checks run on every
@@ -167,6 +167,11 @@ From a terminal it goes straight on into the setup.
 It ends with `cto --doctor`. In scripts: `install.sh <project> --yes` takes every default and
 deletes nothing; `--answers answers.json` sets any of them (the keys are in `setup.py`);
 `--no-setup` only installs.
+
+**Optional mixed team.** Run `cto setup --verda --verify-models` to keep GPT-6.3 Astra
+as CTO and send backend work to Kimi, UI work to GLM, and audits and mechanical work to
+DeepSeek. [Set up the Verda inference key and check each route](docs/04-ROUTING.md#verda-specialists).
+Existing projects stay on their configured routes until you opt in.
 
 **4. Start the CTO:**
 
@@ -247,6 +252,7 @@ in from your repository and `cto setup` asks about the rest; check it before rea
 | `protected_branches` | `[production, integration]`. Nothing is committed directly to these; they move only by merge. |
 | `guarded_paths` | What counts as product code. Changes there must arrive through a feature branch. **Get this one right:** too narrow lets unreviewed code through; too broad makes every doc edit a ceremony. |
 | `cto.model` | The default is `gpt-6.2-astra` with `xhigh` reasoning. [04-ROUTING](docs/04-ROUTING.md) explains the measured choice per role. |
+| `worker_provider` | Defaults to `openai`. The `--verda` setup option selects Verda specialists and sets the CTO to `gpt-6.3-astra` on OpenAI. |
 
 Project rules the CTO must always follow go in `.ai-teammates/RULES.md` (the installer never
 overwrites it). All other keys are described in the docs below.

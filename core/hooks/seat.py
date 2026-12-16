@@ -2,7 +2,7 @@
 """Launch a teammate and record its usage and guardrail outcomes.
 
     python3 .ai-teammates/hooks/seat.py list
-    python3 .ai-teammates/hooks/seat.py route <tier> | --card <ID> [--verify]
+    python3 .ai-teammates/hooks/seat.py route <tier> [--seat NAME] | --card <ID> [--verify]
     python3 .ai-teammates/hooks/seat.py run --card DOC-2          # the unit of delegation (cardrun.py)
     python3 .ai-teammates/hooks/seat.py land DOC-2                # merge it, its checks re-run on the merged result
     python3 .ai-teammates/hooks/seat.py verify ONB                # a parent card: the whole outcome, once all landed
@@ -47,11 +47,13 @@ RUNS = _config.state_dir() / "agent_runs.jsonl"
 EVENTS = _config.state_dir() / "events.jsonl"
 
 
-def load_agents():
+def load_agents(*, raw=False):
     """Parse the YAML-ish frontmatter. Deliberately not a YAML dependency."""
     out = {}
     if not AGENTS.exists():
         return out
+    import verda
+    cfg = {} if raw else _config.load()
     for path in sorted(AGENTS.glob("*.md")):
         text = path.read_text(encoding="utf-8")
         m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
@@ -64,7 +66,13 @@ def load_agents():
                 v = re.sub(r"\s+#.*$", "", v)     # inline comment is not part of the value
                 meta[k.strip()] = v.strip().strip('"').strip("'")
         meta["_path"] = str(path.relative_to(REPO))
-        out[meta.get("name", path.stem)] = meta
+        name = meta.get("name", path.stem)
+        if cfg.get("worker_provider") == "verda":
+            if name == "cto":
+                meta["model"] = (cfg.get("cto") or {}).get("model") or verda.CTO
+            else:
+                meta["model"] = verda.seat_model(name, meta) or "unmapped"
+        out[name] = meta
     return out
 
 
@@ -124,6 +132,7 @@ def assert_not_running(name):
 
 
 def cmd_run(agents, name, task):
+    import codex_runtime
     a = agents.get(name)
     if not a:
         sys.exit(f"unknown seat '{name}'. try: {', '.join(agents) or 'none'}")
@@ -133,6 +142,8 @@ def cmd_run(agents, name, task):
     if a.get("read_only") != "true":
         sys.exit(f"seat '{name}' changes files: run it with --card ID")
     assert_not_running(name)
+    model, effort = codex_runtime.card_route({"seat": name}, a, free=True)
+    codex_runtime.verify_worker(model, effort)
 
     wt = (REPO / a.get("worktree", ".")).resolve()
     if not wt.exists():
@@ -174,21 +185,18 @@ def cmd_run(agents, name, task):
 
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     t0 = time.time()
-    print(f"  seat    {a.get('seat')}\n  model   {a.get('model')}\n"
+    print(f"  seat    {a.get('seat')}\n  model   {model} {effort}\n"
           f"  cwd     {wt}\n  task    {task}\n")
 
     import card
     import codex_session
-    import codex_runtime
     import run_budget
     budget = card.budget({})
-    model = a.get("model") or "gpt-6.2-sol"
-    codex_runtime.verify(model, "medium", codex_runtime.catalog())
     env["AI_TEAMMATES_HEADLESS"] = "1"
     try:
         with run_budget.reserve(name, model, budget) as usage:
             usage["started_turn"] = True
-            usage.update(codex_session.run(wt, env, model, "medium", task, True, budget))
+            usage.update(codex_session.run(wt, env, model, effort, task, True, budget))
     except run_budget.DailyLimit as e:
         print(e)
         return 75
@@ -206,7 +214,7 @@ def cmd_run(agents, name, task):
     (logs / f"{name}_{started.replace(':', '-')}.log").write_text(scrub(out), encoding="utf-8")
     row = {
         "ts": started, "agent": name, "seat": a.get("seat"),
-        "harness": a.get("harness"), "model": model, "effort": "medium",
+        "harness": a.get("harness"), "model": model, "effort": effort,
         "task": task, "seconds": elapsed, "exit": rc, "tokens": usage["tokens"],
         "status": usage["status"], "cap_tokens": budget["tokens"], "cap_minutes": budget["minutes"],
         "tool_calls": tools, "blocks": blocks, "overrides": overrides,
@@ -361,4 +369,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as exc:
+        sys.exit(str(exc))

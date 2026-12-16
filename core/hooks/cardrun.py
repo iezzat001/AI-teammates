@@ -216,8 +216,8 @@ def run(agents: dict, cid: str, seat_name: str = "") -> int:
         sys.exit(f"seat '{name}' is not marked `writes: true` in its spec, and the card changes files.")
     seat.assert_not_running(name)
 
-    model, effort = codex_runtime.card_route(card)
-    codex_runtime.verify(model, effort, codex_runtime.catalog())
+    model, effort = codex_runtime.card_route({**card, "seat": name}, spec)
+    codex_runtime.verify_worker(model, effort)
     b = cardmod.budget(card)
     try:
         with run_budget.reserve(cid, model, b) as usage:

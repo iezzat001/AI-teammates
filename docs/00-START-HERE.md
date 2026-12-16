@@ -38,6 +38,12 @@ yours, not an agent's: it refuses inside an agent session, and the guard asks yo
 
 ---
 
+## Optional Verda workers
+
+Use `cto setup --verda --verify-models` to select GPT-6.3 Astra as CTO with Kimi,
+GLM and DeepSeek specialists. [Routing](04-ROUTING.md#verda-specialists) describes
+the inference credential, the model checks and how to switch back.
+
 ## First session
 
 `cto` runs pre-flight before you can type. The first start in a project (and any start after

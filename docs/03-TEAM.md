@@ -25,8 +25,9 @@ branch_prefix: feat/ui-
 
 - **harness** — the runtime, always `codex`: that is where the hooks that
   enforce scope, loops and budget fire. Any other value is refused.
-- **model** — the default brain; a card's `tier` picks the model per card (see
-  [04-ROUTING](04-ROUTING.md)).
+- **model** — the OpenAI default for a free-form run. **SUPERSEDED 2026-12-16.**
+  OpenAI cards use tier settings. With [Verda specialists](04-ROUTING.md#verda-specialists)
+  the role selects the model and mechanical cards always use DeepSeek.
 - **writes / read_only** selects the workspace-write or read-only sandbox.
 - **worktree** identifies the checkout for a free-form audit. Each card gets its own worktree.
 
@@ -98,7 +99,10 @@ The runner handles what has bitten us:
 
 ## Choosing the team
 
-`cto setup` keeps or drops each seat (a dropped one moves to `.ai-teammates/agents/off/` and an
+`cto setup --verda --verify-models` selects Verda workers and an OpenAI CTO for this
+project. `cto setup --openai` returns to the OpenAI worker settings.
+
+For the OpenAI team, `cto setup` keeps or drops each seat (a dropped one moves to `.ai-teammates/agents/off/` and an
 upgrade leaves it there), sets each seat's model in its spec, and the model per card
 tier (`seat_models`). Every seat runs on Codex CLI. In an answers file a seat is named by
 the `name:` in its spec, not its file name; a name that is not a seat refuses and changes nothing.

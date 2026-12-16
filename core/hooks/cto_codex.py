@@ -10,6 +10,7 @@ import card
 import codex_runtime
 import codex_session
 import run_budget
+import verda
 
 
 def main():
@@ -25,10 +26,17 @@ def main():
         print(f"  Codex CLI: {codex_runtime.executable()} · {model} {effort}")
         print(f"  headless CTO: {budget['minutes']} minutes / {budget['tokens']} tokens")
         codex_runtime.verify(model, effort, codex_runtime.catalog())
+        if codex_runtime.worker_provider() == "verda":
+            import seat
+            workers = {verda.route(name, "standard", spec)[0] for name, spec in seat.load_agents().items()
+                       if spec.get("orchestrator") != "true"} | {verda.DEEPSEEK}
+            verda.verify(workers)
+            print("  Verda Inference: " + ", ".join(sorted(workers)))
         return subprocess.run([codex_runtime.executable(), "login", "status"]).returncode
     codex_runtime.verify(model, effort, codex_runtime.catalog())
     cwd = Path.cwd()
     if action == "interactive":
+        os.environ.pop(verda.KEY, None)
         check = codex_session.run(cwd, os.environ, model, effort, "", False,
                                   {"minutes": 0.5, "tokens": 1, "tool_calls": 1}, check_only=True)
         if check["status"] != "done":

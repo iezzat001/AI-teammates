@@ -42,8 +42,9 @@ SECRET = re.compile(
     r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}"   # openai
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}\b"    # aws access key id
     r"|sb_secret_[A-Za-z0-9_\-]{10,}"  # supabase secret key
+    r"|VERDA_INFERENCE_API_KEY[\"']?\s*[:=]\s*\S+"
     r"|Bearer\s+\S+"
-    r"|Authorization:\s*\S+"
+    r"|Authorization:\s*(?:Bearer\s+)?\S+"
     r")"
 )
 
