@@ -267,6 +267,9 @@ overwrites it). All other keys are described in the docs below.
 | [07 Failure catalogue](docs/07-FAILURE-CATALOGUE.md) | The nine recurring failure shapes |
 | [08 New project](docs/08-NEW-PROJECT.md) | The first sessions on an unfamiliar codebase |
 
+The [Verda research proposal](docs/research/verda.md) compares candidates for each role.
+For the models in use today, see [04 Routing](docs/04-ROUTING.md).
+
 ---
 
 ## Uninstall
