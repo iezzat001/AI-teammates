@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Choose Verda workers with `cto setup --verda`. GPT-6.3 Astra coordinates Kimi for backend,
+  GLM for UI and DeepSeek for security audits and mechanical cards (#41).
 - Run the CTO and seats on Codex CLI. The CTO uses Astra xhigh and worker cards route to Luna low or Sol medium/high.
 - Replace USD limits with supervised time and cumulative token caps, atomic daily reservations, and usage reports (#35).
 - Inspect the configured Codex model and reasoning level for the CTO, a card tier or a stored card

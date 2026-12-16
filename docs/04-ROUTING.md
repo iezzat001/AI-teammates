@@ -1,6 +1,58 @@
 # Routing: which seat gets the card, on which model
 
-## Codex CLI team
+**SUPERSEDED 2026-12-16.** Tier alone used to select every worker. Codex CLI still
+runs the whole team. Projects can now choose a provider for the workers.
+
+## Verda specialists
+
+Use this team when the project can send task prompts, code and tool output to
+[Verda Inference](https://docs.verda.com/inference/). The CTO continues to use the
+OpenAI account signed in to Codex. The owner's setup command selects the team per project.
+
+| Work | Provider | Model ID | Effort |
+|---|---|---|---|
+| CTO and final review | OpenAI | `gpt-6.3-astra` | `xhigh` |
+| Backend | Verda | `kimi-k3-1-pro` | `high` |
+| UI developer | Verda | `glm-5-4` | `high` |
+| Security audit, including free-form reviews | Verda | `deepseek-4-1-flash-1214` | `high` |
+| Mechanical card on any seat | Verda | `deepseek-4-1-flash-1214` | `low` |
+
+1. Enable the three worker models in [Verda's model catalog](https://docs.verda.com/inference/models/).
+   Use an inference API key. Keep it out of config files, cards, command arguments and Git.
+   On macOS, use Keychain Access to create a password item with service
+   `ai-teammates.verda.inference` and account `VERDA_INFERENCE_API_KEY`. The runner reads
+   that item when the environment variable of the same name is absent. On other systems,
+   have a secret manager supply the variable to the runner. For interactive CTO sessions
+   the worker needs its own access to the key. The CTO does not forward it to shell tools.
+2. Select a signed-in Codex CLI that lists GPT-6.3 Astra with `xhigh` in `codex debug models`.
+   If necessary, export `AI_TEAMMATES_CODEX_BIN` with the full path to that executable
+   for setup and subsequent runs. Keep the project's Codex hooks trusted.
+3. After installing or upgrading the framework, run these commands from the project.
+
+```sh
+cto setup --verda --verify-models
+cto --doctor
+python3 .ai-teammates/hooks/seat.py route cto --verify
+python3 .ai-teammates/hooks/seat.py route standard --seat backend --verify
+python3 .ai-teammates/hooks/seat.py route hard --seat ui-developer --verify
+python3 .ai-teammates/hooks/seat.py route standard --seat security-audit --verify
+python3 .ai-teammates/hooks/seat.py route mechanical --verify
+```
+
+The Verda check reads the enabled models using `GET /v1/models`. It makes no generation
+request. Paid worker turns use [Codex's Responses API](https://docs.verda.com/inference/coding-agents/)
+with per-process settings. Missing credentials, unavailable models or an unexpected thread
+provider stop the run. The same scope, acceptance, read-only and budget checks apply.
+
+`standard` and `hard` follow the seat. A renamed seat can keep its original spec filename.
+Use `route --card ID --verify` to check a stored card. Remove any conflicting `card.model`
+before launching it. An old Claude model ID is ignored during migration. The dashboard
+shows each role's normal model. Run history records the model and effort actually selected.
+
+To switch workers back, run `cto setup --openai --verify-models`. Setup keeps your original
+seat models and tier settings while Verda is active. The CTO model remains configurable.
+
+## OpenAI team (default)
 
 The CTO runs on GPT-6.2-Astra with extra-high reasoning (`xhigh`). Choose the seat
 by ownership, then choose the worker model by the difficulty of the card. A backend seat can

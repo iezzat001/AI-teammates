@@ -550,10 +550,8 @@ def check_harness():
 
 
 def check_models(all_seats):
-    """Can the CTO and the seats reach a model at all? They all run on Claude Code, so the answer
-    is its sign-in. Whether one model id resolves is `cto setup --verify-models`: one short call
-    per model, which a pre-flight should not spend at every start."""
-    print("\n  MODELS — can every seat reach its model right now?")
+    """Pre-flight checks CTO sign-in locally. Doctor checks the active provider catalogs."""
+    print("\n  MODELS — is the CTO signed in to Codex CLI?")
     import codex_runtime
     r = subprocess.run([codex_runtime.executable(), "login", "status"], capture_output=True, timeout=30)
     (ok if r.returncode == 0 else bad)("Codex login status: " + ("signed in" if r.returncode == 0 else "run codex login"))
@@ -1099,7 +1097,7 @@ if sys.argv[1:3] == ["login", "status"]:
     sys.exit(0)
 if sys.argv[1:3] == ["debug", "models"]:
     emit({"models": [{"slug": m, "supported_reasoning_levels": [{"effort": e} for e in ("low","medium","high","xhigh","max")]}
-                     for m in ("gpt-6.2-astra","gpt-6.2-sol","gpt-6-luna","m","stubmodel","good-model","m-ui","m-audit","m-cto","m-hard")]})
+                     for m in ("gpt-6.3-astra","gpt-6.2-astra","gpt-6.2-sol","gpt-6-luna","m","stubmodel","good-model","m-ui","m-audit","m-cto","m-hard")]})
     sys.exit(0)
 if os.environ.get("STUB_PID_OUT"):
     Path(os.environ["STUB_PID_OUT"]).write_text(str(os.getpid()))
@@ -1121,7 +1119,9 @@ for line in sys.stdin:
                    "trustStatus":"untrusted" if mode == "untrusted" else "trusted"} for k,cmd in REGISTRATION.items()]}]}
     elif method == "thread/start":
         sandbox, model = params["sandbox"], params["model"]
-        result = {"thread":{"id":"test"},"model":model}
+        provider = params.get("modelProvider", "openai")
+        result = {"thread":{"id":"test"},"model":model,
+                  "modelProvider":"other" if mode == "wrong_provider" else provider}
     elif method == "turn/start":
         prompt = params["input"][0]["text"]
         if os.environ.get("STUB_ARGV_OUT"):
@@ -1149,7 +1149,7 @@ if mode == "denied_twice":
     if hook("git diff | awk x").get("interrupt"):
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 1})
         sys.exit(1)
-if mode in ("edit_ok", "acc_fail", "denied_then_ok") and model != "gpt-6.2-astra":
+if mode in ("edit_ok", "acc_fail", "denied_then_ok") and model not in ("gpt-6.2-astra", "gpt-6.3-astra"):
     if mode == "denied_then_ok":
         hook("git diff --numstat | awk x")           # a refused optional self-check
     open("src/a.txt", "a").write("fixed\n"); tool("src/a.txt")
@@ -1202,6 +1202,148 @@ if mode == "over_budget":
 notify("item/completed", item={"type":"agentMessage","text":text})
 notify("turn/completed", turn={"status":"completed"})
 '''
+
+
+def check_verda():
+    """Run setup, routing, a real card and a free audit against offline catalogs."""
+    import os
+    import shutil
+    import tempfile
+    expect = lambda desc, cond: (ok if cond else bad)("Verda: " + desc)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td).resolve()
+        proj = root / "example"
+        ai = proj / ".ai-teammates"
+        (ai / "agents").mkdir(parents=True)
+        (ai / "cards").mkdir()
+        shutil.copytree(Path(__file__).parent, ai / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+        stub = root / "codex"
+        stub.write_text(STUB_CODEX)
+        stub.chmod(0o755)
+        # Replace transport only. No test can send a credential or a prompt to Verda.
+        (root / "sitecustomize.py").write_text('''import http.client, os, json
+class Catalog:
+    def __init__(self, host, timeout):
+        assert host == "inference.verda.com" and 0 < timeout <= 30
+    def request(self, method, path, headers):
+        assert (method,path) == ("GET","/v1/models")
+        assert headers["Authorization"] == "Bearer fixture-inference-token"
+    def getresponse(self):
+        self.status = int(os.getenv("CATALOG_STATUS","200"))
+        return self
+    def read(self, *args):
+        return os.environ["CATALOG"].encode()
+    def close(self):
+        pass
+http.client.HTTPSConnection = Catalog
+''')
+        kimi, glm, deep = "kimi-k3-1-pro", "glm-5-4", "deepseek-4-1-flash-1214"
+        argv = root / "launch.json"
+        base = {**os.environ, "PYTHONPATH": str(root), "GIT_CONFIG_GLOBAL": os.devnull,
+                "AI_TEAMMATES_CODEX_BIN": str(stub), "STUB_ARGV_OUT": str(argv),
+                "VERDA_INFERENCE_API_KEY": "fixture-inference-token",
+                "CATALOG": json.dumps({"data": [{"id": m} for m in (kimi, glm, deep)]})}
+        for key in ("CLAUDE_AGENT_NAME", "AI_TEAMMATES_SEAT", "AI_TEAMMATES_CARD"):
+            base.pop(key, None)
+        def run(*cmd, **env):
+            return subprocess.run(cmd, cwd=proj, capture_output=True, text=True, timeout=60, env={**base, **env})
+        def seat(*args, **env):
+            return run(sys.executable, str(ai / "hooks/seat.py"), *args, **env)
+        def setup(*args, **env):
+            return run(sys.executable, str(ai / "hooks/setup.py"), "--yes", *args, **env)
+        run(GIT, "init", "-q", "-b", "main")
+        run(GIT, "config", "user.email", "t@example.org")
+        run(GIT, "config", "user.name", "test")
+        config = ai / "config.json"
+        before = json.dumps({"protected_branches": ["main","development"], "cto":{"model":"gpt-6.2-astra"},
+                             "seat_models":{"hard":"gpt-6.2-sol"}})
+        config.write_text(before)
+        for name in ("backend", "ui-developer", "security-audit"):
+            access = "read_only: true\nworktree: ." if name == "security-audit" else "writes: true"
+            (ai / "agents" / (name+".md")).write_text(
+                f"---\nname: {name}\nseat: {name}\nmodel: gpt-6.2-sol\nharness: codex\n{access}\n---\n")
+        p = setup("--verda", "--verify-models", CATALOG='{"data":[]}')
+        expect("missing subscriptions refuse before changing setup",
+               p.returncode and kimi in p.stdout+p.stderr and "did not answer" not in p.stdout
+               and config.read_text() == before)
+        answers = root / "answers.json"
+        answers.write_text(json.dumps({"seats":{"ui-developer":{"keep":False}}}))
+        p = setup("--verda", "--verify-models", "--answers", str(answers), CATALOG='{"data":[]}')
+        ui = ai / "agents/ui-developer.md"
+        expect("a failed catalog check leaves seat specs in place", p.returncode and ui.exists())
+        if not ui.exists():
+            (ai / "agents/off/ui-developer.md").rename(ui)
+        answers.write_text(json.dumps({"cto_model":kimi}))
+        p = setup("--verda", "--verify-models", "--answers", str(answers))
+        expect("a worker model cannot replace the OpenAI CTO", p.returncode and config.read_text() == before)
+        config.write_text(before)
+        p = setup("--verda", "--verify-models")
+        cfg = json.loads(config.read_text())
+        expect("verified mixed team preserves prior tier settings and stores no credential",
+               not p.returncode and cfg.get("worker_provider") == "verda" and cfg["seat_models"]["hard"] == "gpt-6.2-sol"
+               and cfg["cto"]["model"] == "gpt-6.3-astra" and "fixture-inference-token" not in config.read_text())
+        # Check runtime paths independently of the setup result.
+        cfg.update(worker_provider="verda", cto={"model":"gpt-6.3-astra","effort":"xhigh"})
+        config.write_text(json.dumps(cfg))
+        p = seat("list")
+        expect("team list shows all three active models", all(m in p.stdout for m in (kimi,glm,deep)))
+        p = run(sys.executable, str(ai / "hooks/cto_codex.py"), "doctor", CATALOG='{"data":[]}')
+        expect("doctor reports an unavailable Verda seat", p.returncode and kimi in p.stdout+p.stderr)
+        for name, tier, expected in (("backend","standard",kimi+" high"), ("backend","hard",kimi+" high"),
+                                      ("ui-developer","hard",glm+" high"), ("security-audit","standard",deep+" high"),
+                                      ("ui-developer","mechanical",deep+" low")):
+            p = seat("route", tier, "--seat", name, "--verify")
+            expect(f"{name} {tier} selects {expected}", not p.returncode and p.stdout.strip() == expected)
+        card = {"id":"V-1", "seat":"backend", "goal":"append fixed", "tier":"standard",
+                "scope":{"edit":["src/a.txt"]}, "steps":["append fixed"],
+                "acceptance":[{"run":"grep -q fixed src/a.txt","why":"contains fixed"}]}
+        path = ai / "cards/V-1.json"
+        path.write_text(json.dumps(card))
+        p = seat("route","--card","V-1","--verify")
+        expect("stored card uses its seat", not p.returncode and p.stdout.strip() == kimi+" high")
+        for desc, env in (("unauthorized", {"CATALOG_STATUS":"401"}), ("malformed", {"CATALOG":"invalid"}),
+                          ("missing key", {"VERDA_INFERENCE_API_KEY":""})):
+            p = seat("run","--card","V-1", **env)
+            expect(desc+" stops before launch without exposing a key",
+                   p.returncode and "Verda" in p.stderr+p.stdout and "fixture-inference-token" not in p.stderr+p.stdout
+                   and not argv.exists() and not (root/"example-card-v-1").exists())
+        (proj/"src").mkdir()
+        (proj/"src/a.txt").write_text("a\n")
+        run(GIT, "add", "-A")
+        run(GIT, "commit", "-qm", "initial")
+        run(GIT, "branch", "development")
+        p = seat("run","--card","V-1")
+        av = json.loads(argv.read_text()) if argv.exists() else []
+        expect("backend uses Verda Responses with an isolated credential and retains acceptance and usage",
+               not p.returncode and av[:2] == [kimi,"workspace-write"] and av[3] == "high"
+               and 'model_provider="verda"' in av and 'model_providers.verda.wire_api="responses"' in av
+               and 'model_providers.verda.base_url="https://inference.verda.com/v1"' in av
+               and 'model_providers.verda.env_key="VERDA_INFERENCE_API_KEY"' in av
+               and any("shell_environment_policy" in a and "VERDA_INFERENCE_API_KEY" in a for a in av)
+               and "fixture-inference-token" not in str(av) and json.loads(path.read_text()).get("spent_tokens")==3510)
+        # A project setup command and acceptance checks run outside Codex's shell policy.
+        cfg["seat_setup"] = ['test -z "$VERDA_INFERENCE_API_KEY"']
+        config.write_text(json.dumps(cfg))
+        (ai/"cards/V-2.json").write_text(json.dumps({**card, "id":"V-2", "seat":"ui-developer"}))
+        p = seat("run","--card","V-2")
+        av = json.loads(argv.read_text()) if argv.exists() else []
+        expect("GLM runs without sharing the key with project setup", not p.returncode and av[0]==glm)
+        cfg.pop("seat_setup")
+        config.write_text(json.dumps(cfg))
+        argv.unlink(missing_ok=True)
+        p = seat("run","security-audit","check",STUB_MODE="wrong_provider")
+        expect("unexpected provider refuses before sending the prompt", p.returncode and not argv.exists())
+        p = seat("run","security-audit","check",STUB_MODE="audit")
+        av = json.loads(argv.read_text()) if argv.exists() else []
+        expect("free audit is DeepSeek high and read-only", not p.returncode and av[:2] == [deep,"read-only"]
+               and av[3]=="high" and 'model_provider="verda"' in av)
+        p = run(sys.executable, str(ai/"hooks/cto_codex.py"), "headless", "plan", STUB_MODE="cto")
+        av = json.loads(argv.read_text()) if argv.exists() else []
+        expect("CTO stays on OpenAI Astra xhigh", not p.returncode and av[0]=="gpt-6.3-astra" and av[3]=="xhigh"
+               and 'model_provider="openai"' in av and "inference.verda.com" not in str(av))
+        from activity import scrub
+        expect("key assignments and bearer headers are redacted", all("fixture-inference-token" not in scrub(s) for s in
+               ("VERDA_INFERENCE_API_KEY=fixture-inference-token", "Authorization: Bearer fixture-inference-token")))
 
 
 def check_cards():
@@ -2670,7 +2812,7 @@ def check_launcher():
         sh = lambda *a: subprocess.run([GIT, *a], cwd=proj, env=base, capture_output=True, text=True)
         sh("init", "-q", "-b", "main"); sh("config", "user.email", "t@t"); sh("config", "user.name", "t")
         sh("commit", "-q", "--allow-empty", "-m", "i")
-        for module in ("_config", "codex_runtime", "codex_hooks", "codex_session", "cto_codex", "run_budget", "card"):
+        for module in ("_config", "codex_runtime", "codex_hooks", "codex_session", "cto_codex", "run_budget", "card", "verda"):
             shutil.copy(here / (module + ".py"), hk)
         cfgp = proj / ".ai-teammates/config.json"
         cfgp.write_text(json.dumps({"protected_branches":["main"]}))
@@ -3163,7 +3305,7 @@ def main():
     project = ((check_static, (s,)), (check_tracked, ()), (check_hook, ()), (check_delegation_policy, ()),
                (check_models, (s,)), (check_parity, ()))
     # The framework's code, executed in throwaway repositories: the self-test.
-    selftest = ((check_codex_budgets, ()), (check_codex_routes, ()), (check_codex_patches, ()), (check_harness, ()), (check_parity_rules, ()), (check_guard, ()), (check_loopguard, ()),
+    selftest = ((check_codex_budgets, ()), (check_codex_routes, ()), (check_verda, ()), (check_codex_patches, ()), (check_harness, ()), (check_parity_rules, ()), (check_guard, ()), (check_loopguard, ()),
                 (check_cards, ()), (check_delegation_report, ()), (check_setup, ()), (check_seat_limits, ()),
                 (check_memory, ()), (check_memslice, ()), (check_memlife, ()), (check_fact_review, ()),
                 (check_launcher, ()), (check_selftest_stamp, ()), (check_any_machine, ()), (check_board_digest, ()), (check_dashboard, ()),

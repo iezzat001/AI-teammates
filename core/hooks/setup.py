@@ -4,7 +4,9 @@
     cto setup                         ask, with what is configured now as each default
     cto setup --yes                   take every default (scripts, CI)
     cto setup --answers file.json     take these answers; the rest as above
-    cto setup ... --verify-models     one short call per chosen model before anything is written
+    cto setup --verda                 OpenAI CTO and Verda specialists
+    cto setup --openai                return to configured OpenAI worker tiers
+    cto setup ... --verify-models     check the selected providers' catalogs
     cto setup ... --no-doctor         do not run `cto --doctor` afterwards
 
 WHY: install.sh asks nothing. Memory was configured by no step at all, so `memslice.py attach`
@@ -37,6 +39,7 @@ otherwise asks the owner about. So it refuses to run inside an agent session.
 """
 import math
 import codex_runtime
+import verda
 import json
 import os
 import re
@@ -123,8 +126,7 @@ def number(ask, key: str, prompt: str, default: float, low: float, high: float =
 
 
 def bad_answers(answers: dict) -> str:
-    """Why an answer about the plan or the spend cannot be right, or "". Checked before anything
-    is written: setup changes seat specs as it goes, and "nothing was changed" has to be true."""
+    """Validate answers before the workspace or seat specifications change."""
     import card as cardmod
     limits = cardmod.limits()
     for key, choices in (("billing", BILLING), ("cto_effort", EFFORTS)):
@@ -267,21 +269,32 @@ def step_team(ask, cfg: dict) -> tuple:
     else:
         cto.pop("effort", None)
     cfg["cto"] = cto
-    models, dropped = {cto["model"]} - {"default"}, []
-    for name, spec in seat.load_agents().items():
+    codex_runtime.configured_cto(cfg)
+    models, dropped, edits = {cto["model"]} - {"default"}, [], []
+    mixed = codex_runtime.worker_provider(cfg) == "verda"
+    for name, spec in seat.load_agents(raw=True).items():
         if spec.get("orchestrator") == "true":
             continue
         path = AI.parent / spec["_path"]
-        desc = f"{spec.get('seat', name)}: {spec.get('harness', '?')}, {spec.get('model', '?')}"
+        model = verda.seat_model(name, spec) if mixed else spec.get("model")
+        desc = f"{spec.get('seat', name)}: {spec.get('harness', '?')}, {model}"
         if not yes(ask(f"seats.{name}.keep", f"Keep seat {name} ({desc})?", "yes", ("yes", "no"))):
-            (AGENTS / "off").mkdir(exist_ok=True)
-            path.rename(AGENTS / "off" / path.name)      # install.sh does not bring it back
+            edits.append((path, None))
             dropped.append(name)
+            continue
+        if mixed:
+            if not model:
+                raise ValueError(f"No Verda role for seat {name}. Choose the OpenAI team or drop the seat.")
+            print(f"  {name} via Verda: {model} high")
+            models.add(model)
             continue
         model = ask(f"seats.{name}.model", f"  {name}: model", spec.get("model") or "")
         if model and model != spec.get("model"):
-            frontmatter_set(path, "model", model)
+            edits.append((path, model))
         models.add(model)
+    if mixed:
+        print(f"  mechanical via Verda: {verda.DEEPSEEK} low")
+        return sorted(models | {verda.DEEPSEEK}), dropped, edits
     print("  card tiers: which model a card of each tier runs on (a card may name its own)")
     tiers = {**cardrun.DEFAULT_MODELS, **(cfg.get("seat_models") or {})}
     for t in ("mechanical", "standard", "hard"):
@@ -293,7 +306,7 @@ def step_team(ask, cfg: dict) -> tuple:
         cfg["seat_models"] = changed
     else:
         cfg.pop("seat_models", None)
-    return sorted(m for m in models if m), dropped
+    return sorted(m for m in models if m), dropped, edits
 
 
 def unknown_seats(answers: dict) -> str:
@@ -329,19 +342,18 @@ def unsupported_harness(answers: dict) -> str:
             f"stop a seat during a run (docs/04-ROUTING.md). Take \"harness\" out of the answers.")
 
 
-def verify_models(models: list) -> list:
-    """The models missing from the selected CLI catalog. A model id that never existed sat in the routing doc for weeks."""
-    try:
-        available = codex_runtime.catalog()
-    except ValueError as e:
-        print(e)
-        return models
-    bad = []
+def verify_models(models: list, cfg: dict) -> None:
+    """Keep the CLI catalog distinct from subscriptions on the inference account."""
+    available = codex_runtime.catalog()
+    if codex_runtime.worker_provider(cfg) == "verda":
+        codex_runtime.verify(*codex_runtime.configured_cto(cfg), available)
+        verda.verify(set(models).intersection(verda.SEATS.values()))
+    else:
+        missing = sorted(set(models) - set(available))
+        if missing:
+            raise ValueError("Codex does not list these models: " + ", ".join(missing))
     for model in models:
-        print(f"  {'ok' if model in available else 'FAIL'}  {model}")
-        if model not in available:
-            bad.append(model)
-    return bad
+        print(f"  ok  {model}")
 
 
 # --- scope ---------------------------------------------------------------------------------
@@ -517,24 +529,47 @@ def main(argv) -> int:
     ask = Asker(answers, ("--ask" in argv or sys.stdin.isatty()) and "--yes" not in argv)
     cfg = json.loads(CONFIG.read_text(encoding="utf-8")) if CONFIG.exists() else {}
     before = json.dumps(cfg, sort_keys=True)
+    if "--verda" in argv and "--openai" in argv:
+        print("Choose either --verda or --openai.")
+        return 1
+    if "--verda" in argv:
+        cfg["worker_provider"] = "verda"
+        cfg.setdefault("cto", {}).update(provider="openai", model=verda.CTO, effort="xhigh")
+    if "--openai" in argv:
+        cfg.pop("worker_provider", None)
+    mixed = cfg.get("worker_provider") == "verda"
+    if mixed and (answers.get("seat_models") or any("model" in v for v in (answers.get("seats") or {}).values())):
+        print("The Verda team assigns worker models by role. Remove the worker model overrides.")
+        return 1
     project = cfg.get("project") or AI.parent.name
 
     todo = step_tools(ask, cfg)
     todo += step_memory(ask, cfg, project)
-    models, dropped = step_team(ask, cfg)
+    try:
+        models, dropped, edits = step_team(ask, cfg)
+    except ValueError as exc:
+        print(f"  setup: {exc}")
+        return 1
     step_scope(ask, cfg)
     step_spend(ask, cfg)
 
     if "--verify-models" in argv or (ask.interactive and models
-                                     and yes(ask("verify_models", "Check each model against the Codex CLI catalog?",
+                                     and yes(ask("verify_models", "Check models against their provider catalogs?",
                                                  "no", ("yes", "no")))):
         print("\n── models ──")
-        bad = verify_models(models)
-        if bad:
-            print(f"\n  {len(bad)} model(s) did not answer: {', '.join(bad)}. config.json was not changed; "
-                  "check the ID with codex debug models and run setup again.")
+        try:
+            verify_models(models, cfg)
+        except ValueError as exc:
+            print(f"  {exc}\n  Setup left config.json and the seats unchanged.")
             return 1
 
+    # FOUND 2026-12-16: a failed provider check used to leave dropped seats in agents/off.
+    for path, model in edits:
+        if model is None:
+            (AGENTS / "off").mkdir(exist_ok=True)
+            path.rename(AGENTS / "off" / path.name)
+        else:
+            frontmatter_set(path, "model", model)
     if json.dumps(cfg, sort_keys=True) != before:
         CONFIG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"\n── done ──\n  wrote {CONFIG.relative_to(AI.parent)}" + (f"; seats dropped: {', '.join(dropped)} "

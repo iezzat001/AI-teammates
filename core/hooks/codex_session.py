@@ -11,13 +11,20 @@ import threading
 import time
 
 import codex_runtime
+import verda
 from codex_hooks import REGISTRATION
 
 
 def launch_args(model, effort):
+    provider = verda.provider_for(model)
+    settings = [f'model_provider="{provider}"']
+    if provider == "verda":
+        settings.extend(verda.provider_args())
+        settings.append(f'shell_environment_policy.exclude=["{verda.KEY}"]')
     return [codex_runtime.executable(), "--enable", "hooks", "--disable", "multi_agent",
             "--disable", "unified_exec", "-c", "web_search=disabled",
             "-c", "apps._default.enabled=false", "-c", "plugins._default.enabled=false",
+            *[arg for setting in settings for arg in ("-c", setting)],
             "-c", f"model={json.dumps(model)}", "-c", f"model_reasoning_effort={json.dumps(effort)}"]
 
 
@@ -64,6 +71,8 @@ def run(cwd, env, model, effort, prompt, read_only, budget, check_only=False, id
     proc = None
     child_env = {**env, "AI_TEAMMATES_RUNTIME": "codex", "PYTHONDONTWRITEBYTECODE": "1",
                  "AI_TEAMMATES_SUPERVISED": "1", "AI_TEAMMATES_READ_ONLY": "1" if read_only else "0"}
+    provider = verda.provider_for(model)
+    child_env.pop(verda.KEY, None)
 
     def send(message):
         proc.stdin.write(json.dumps(message) + "\n")
@@ -77,8 +86,11 @@ def run(cwd, env, model, effort, prompt, read_only, budget, check_only=False, id
             inbox.put(None)
 
     try:
+        server_env = child_env.copy()
+        if provider == "verda":
+            server_env[verda.KEY] = verda.credential()
         proc = subprocess.Popen(launch_args(model, effort) + ["app-server", "--stdio"], cwd=cwd,
-                                env=child_env, stdin=subprocess.PIPE,
+                                env=server_env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 start_new_session=True)
         threading.Thread(target=pump, args=(proc.stdout,), daemon=True).start()
@@ -116,11 +128,14 @@ def run(cwd, env, model, effort, prompt, read_only, budget, check_only=False, id
                     result["status"] = "done"
                     break
                 send({"id": 3, "method": "thread/start", "params": {"cwd": str(cwd), "model": model,
+                      "modelProvider": provider,
                       "approvalPolicy": "never", "sandbox": "read-only" if read_only else "workspace-write",
                       "ephemeral": True}})
             elif msg.get("id") == 3:
                 if msg["result"]["model"] != model:
                     raise ValueError("Codex started a thread on a different model than requested")
+                if msg["result"].get("modelProvider") != provider:
+                    raise ValueError("Codex did not confirm the requested model provider")
                 thread = msg["result"]["thread"]["id"]
                 result["started_turn"] = True
                 send({"id": 4, "method": "turn/start", "params": {"threadId": thread, "effort": effort,
@@ -188,4 +203,7 @@ def run(cwd, env, model, effort, prompt, read_only, budget, check_only=False, id
         if proc is not None:
             stop(proc)
     result["seconds"] = time.monotonic() - start
+    if provider == "verda" and server_env.get(verda.KEY):
+        for field in ("reason", "text"):
+            result[field] = result[field].replace(server_env[verda.KEY], "<redacted>")
     return result
